@@ -3423,6 +3423,43 @@ void testStopInFlightFinishesAfterTheCommand() {
           "an in-flight stop did not finish as Stop after its command");
 }
 
+void testNoCacheBypassesPrefixLookupAndPublication() {
+  test::EngineHarness h({.pages = 128});
+  engine::Cache &cache = h.cache;
+  Executor &model = h.model;
+  Events &events = h.events;
+  engine::Engine &engine = h.engine;
+  const std::vector<uint32_t> prompt(193, 7);
+
+  // 1. A RequestNoCache request publishes neither KV blocks nor states.
+  EngineRequest first = request(1, prompt);
+  first.flags = RequestNoCache;
+  engine.submit(std::move(first));
+  h.runUntilIdle();
+  require(events.completedCount == 1, "no-cache request did not complete");
+  {
+    auto hit = cache.lookup(prompt, {});
+    require(hit.kvBoundary == 0 && hit.resumeBoundary() == 0,
+            "no-cache request leaked KV or state into the prefix cache");
+  }
+
+  // 2. A normal request populates the cache; a later RequestNoCache request
+  // ignores that cached prefix and prefills from token 0.
+  engine.submit(request(2, prompt));
+  h.runUntilIdle();
+  require(cache.lookup(prompt, {}).resumeBoundary() > 0,
+          "normal request did not populate the prefix cache");
+  const uint32_t prefillBefore = model.prefillRows;
+  const uint32_t restoredBefore = model.restored;
+  EngineRequest third = request(3, prompt);
+  third.flags = RequestNoCache;
+  engine.submit(std::move(third));
+  h.runUntilIdle();
+  require(events.completedCount == 3 && model.restored == restoredBefore &&
+              model.prefillRows - prefillBefore == prompt.size(),
+          "no-cache request read from the prefix cache instead of prefilling fresh");
+}
+
 } // namespace
 
 std::span<const test::TestCase> requestsTests() {
@@ -3541,6 +3578,7 @@ std::span<const test::TestCase> requestsTests() {
       {"testNonFiniteStepAfterCancellationInvalidatesTheState", testNonFiniteStepAfterCancellationInvalidatesTheState},
       {"testStopFinishesARequestAsStopped", testStopFinishesARequestAsStopped},
       {"testStopInFlightFinishesAfterTheCommand", testStopInFlightFinishesAfterTheCommand},
+      {"testNoCacheBypassesPrefixLookupAndPublication", testNoCacheBypassesPrefixLookupAndPublication},
   };
   return kTests;
 }

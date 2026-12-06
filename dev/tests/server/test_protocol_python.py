@@ -933,11 +933,15 @@ class ProtocolPythonTests(unittest.TestCase):
             struct.unpack_from("<I", wire, p.FRAME_HEADER_BYTES + OFFSET["flags"])[0], 1
         )
         self.assertEqual(decode_client(wire), request)
+        # NO_CACHE round-trips on unconstrained, constrained, and score requests.
+        for base in (request, example_request(), example_score_request()):
+            flagged = replace(base, flags=p.RequestFlag.NO_CACHE)
+            self.assertEqual(decode_client(p.serialize_message(flagged)), flagged)
         # An undefined bit, or ignoring end-of-sequence where a grammar or
         # scoring decides the output, fails the request.
         cases = [
             (replace(request, flags=flags), p.IssueCode.INVALID_ENUM_VALUE)
-            for flags in (1 << 2, 1 << 31, 0xFFFFFFFF, True, -1, 1 << 32, 1.0)
+            for flags in (1 << 3, 1 << 31, 0xFFFFFFFF, True, -1, 1 << 32, 1.0)
         ] + [
             (
                 replace(base, flags=p.RequestFlag.IGNORE_END_OF_SEQUENCE),

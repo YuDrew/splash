@@ -702,6 +702,8 @@ bool Engine::admitQueued(double now) {
   // The tokens a request's start would reuse, from its probe brought up to
   // date, or as its last probe found for a start this pass does not try.
   const auto cachedTokens = [&](Request &active, bool refresh) -> uint32_t {
+    if (active.request.noCache())
+      return 0;
     if (!active.admissionProbe)
       active.admissionProbe = cache_.probe(active.exactTokens, promptIdentity(active.request));
     else if (refresh)
@@ -970,6 +972,7 @@ uint32_t Engine::awaitedBoundary(const Request &producer, uint32_t end) const {
     // it waits for are published, resuming where its probe last found; one
     // of a lower priority waits for the producer's priority to be done.
     if (waiter.lane || waiter.finalized || scheduler_.suspended(id) ||
+        waiter.request.noCache() ||
         waiter.request.priority != producer.request.priority)
       continue;
     const uint32_t resumeBoundary =
@@ -984,11 +987,14 @@ bool Engine::admit(Request &active, double now) {
   const bool resuming = scheduler_.suspended(active.request.id);
   ModelRequest modelRequest = active.request.modelView();
   modelRequest.prompt = active.exactTokens;
-  CacheLookup lookup = cache_.lookup(modelRequest.prompt, promptIdentity(active.request),
-                                     active.admissionProbe ? &*active.admissionProbe : nullptr);
+  CacheLookup lookup =
+      active.request.noCache()
+          ? CacheLookup{}
+          : cache_.lookup(modelRequest.prompt, promptIdentity(active.request),
+                          active.admissionProbe ? &*active.admissionProbe : nullptr);
   // Only unstarted requests wait for a resident producer. Recheck planned
   // boundaries each step so producer loss leaves no stale dependency or lease.
-  if (!resuming && pendingSharedPrefill(active, lookup.resumeBoundary())) {
+  if (!resuming && !active.request.noCache() && pendingSharedPrefill(active, lookup.resumeBoundary())) {
     deferWait(active);
     scheduler_.waitForPrefix(active.request.id);
     return false;
@@ -1071,7 +1077,7 @@ bool Engine::admit(Request &active, double now) {
   cache_.beginRequest(requestId, active.kvMode);
   active.lane = *state.admission.lane;
   active.admission = ++admissions_;
-  if (droppedLease)
+  if (droppedLease && !active.request.noCache())
     lookup = cache_.lookup(modelRequest.prompt, promptIdentity(active.request));
   // The commitment covers the chain it restores too, once the lookup is
   // final, beside the copies on it the quota counts once the start holds
@@ -1291,6 +1297,8 @@ DraftContextPlan Engine::configureDraftStatePlan(Request &active,
   if (!active.stateBoundaries.empty() || active.stateBoundaryCursor != 0) {
     throw std::logic_error("request already has a composite-state plan");
   }
+  if (active.request.noCache())
+    return pendingDraftStatePlan(active, stateBoundary);
   const uint32_t latestReplayBoundary = replayStateBoundary(active);
   // Plan draft windows before prefill; arbitrary chunk ends do not carry a
   // complete draft state, the point the lane resumes from does. Progress
@@ -1343,11 +1351,14 @@ bool Engine::addStateBoundary(Request &active, uint32_t after, uint32_t tokens,
 }
 
 bool Engine::addSharedPrefillBoundaries(Request &active, uint32_t after, bool completeAfter) {
+  if (active.request.noCache())
+    return false;
   bool changed = false;
   for (const auto &[id, peer] : requests_) {
     // A request finalized earlier in this admission pass is still listed
     // until the pass ends.
     if (id == active.request.id || peer.lane || scheduler_.suspended(id) || peer.finalized ||
+        peer.request.noCache() ||
         peer.request.priority < active.request.priority)
       continue;
     changed = addStateBoundary(active, after, sharedPrefillBoundary(active, peer), false,
@@ -1402,6 +1413,8 @@ bool Engine::retireCheckpoint(Request &active) {
 }
 
 void Engine::publishCommittedBlocks(Request &active, uint32_t committedTokens) {
+  if (active.request.noCache())
+    return;
   // A replay after a suspension finds the blocks the request published
   // before as its own; only those past them can be another request's.
   const uint32_t replayed = std::min(committedTokens, active.publishedTokens);
@@ -1765,8 +1778,11 @@ Engine::Prepared Engine::prepare(const BatchPlan &plan, std::vector<ModelBatchIt
   // A decoding lane reserves the state its cycle captures
   // (reserveReplyCapture), which takes what frees at once once a page.
   for (size_t index = 0; !prefill && plan.decodeStage == DecodeStage::Regular && index < plan.items.size();
-       ++index)
-    reserveReplyCapture(request(plan.items[index].requestId), states[index], captures[index], supersedes);
+       ++index) {
+    Request &active = request(plan.items[index].requestId);
+    if (!active.request.noCache())
+      reserveReplyCapture(active, states[index], captures[index], supersedes);
+  }
   // The items come last: making room for a state's buffers may move KV
   // pages out of an extent, which rewrites the page lists of the lanes
   // on them.
@@ -2290,7 +2306,7 @@ void Engine::vacateLane(Request &active, bool keepContinuation) {
   // A suspended lane keeps its reply's newest state (Cache::keepReply), the
   // point it resumes from, which a reclaim then writes once rather than
   // drop, where it saves a point worth a write (WriteBehind::kMinimumTokens).
-  if (keepContinuation &&
+  if (keepContinuation && !active.request.noCache() &&
       active.exactTokens.size() >= promptReplayBoundary(active) + WriteBehind::kMinimumTokens)
     cache_.keepReply(active.latestCheckpoint);
   if (passCommand_.holds(id))

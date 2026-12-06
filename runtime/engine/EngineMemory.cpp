@@ -61,6 +61,8 @@ uint64_t Engine::projectedTokens(const Request &active, uint32_t outputLimit) no
 }
 
 KvMode Engine::placement(const Request &active) const {
+  if (active.request.noCache())
+    return KvMode::Resident;
   const EngineSpillConfig &spill = config_.spill;
   if (!spill.capable)
     return KvMode::Resident;
@@ -1122,6 +1124,7 @@ std::vector<Victim> Engine::EngineVictims::conversions(const VictimQuery &query)
     return units;
   const Request &active = found->second;
   if (!active.lane || active.restore || active.finalized || active.pendingEnd ||
+      active.request.noCache() ||
       active.kvMode != KvMode::Resident || engine.passCommand_.holds(id))
     return units;
   const SpillGeometry &geometry = engine.config_.spill.geometry;
@@ -1363,7 +1366,7 @@ void Engine::collectLandings(double now) {
   std::vector<CacheProbe> probes;
   std::vector<std::span<const uint64_t>> chains;
   for (auto &[_, active] : requests_) {
-    if (active.lane || active.finalized)
+    if (active.lane || active.finalized || active.request.noCache())
       continue;
     if (active.admissionProbe) {
       cache_.refresh(*active.admissionProbe, active.exactTokens, promptIdentity(active.request));

@@ -275,9 +275,11 @@ class PromptTokenizer:
             tokens.extend(following.ids)
         return tokens
 
-    def encode(self, text, salt=0):
+    def encode(self, text, salt=0, *, no_cache=False):
         """The tokens of the rendered prompt `text` (tokens), reusing a
         cached prompt of its request's cache salt `salt`, zero for none."""
+        if no_cache:
+            return self.tokens(text)
         boundary = text.rfind(self.marker)
         if not self.enabled or boundary < 0:
             return self.tokens(text)

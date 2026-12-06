@@ -92,6 +92,10 @@ struct EngineRequest final {
   std::optional<ThinkingBudget> thinkingBudget;
   CacheSalt cacheSalt;
 
+  [[nodiscard]] bool noCache() const noexcept {
+    return (flags & RequestNoCache) != 0;
+  }
+
   [[nodiscard]] ModelRequest modelView() const noexcept {
     return {id,           prompt,   images,     imagePixels,
             maxNewTokens, sampling, constraint, scoreTokens,

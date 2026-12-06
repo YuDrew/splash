@@ -67,10 +67,13 @@ def prepare(app, body, *, deadline, reserve_input, flags=wire.RequestFlag(0)):
     stored response it continues, and its Conversation. `reserve_input(size)`
     reserves request body budget for that input; flags are the request's own
     (request_fields.generation)."""
+    no_cache = request_fields.no_cache(body)
     store = body.get("store")
     if store is not None and not isinstance(store, bool):
         raise APIError(400, "store must be a boolean")
-    store = True if store is None else store
+    if no_cache and store is True:
+        raise APIError(400, "no_cache cannot be combined with store: true")
+    store = (not no_cache) if store is None else store
     previous_id = body.get("previous_response_id")
     if previous_id is not None and (
         not isinstance(previous_id, str) or not previous_id

@@ -630,6 +630,7 @@ def prepare_judgment(app, body, *, deadline, disconnected):
             "timeout",
             "priority",
             "cache_salt",
+            "no_cache",
         }
     )
     if unknown:
@@ -641,6 +642,7 @@ def prepare_judgment(app, body, *, deadline, disconnected):
         raise APIError(400, str(error)) from error
     priority = request_fields.priority(body)
     cache_salt = request_fields.cache_salt(body)
+    no_cache = request_fields.no_cache(body)
     checkpoint = _preparation_checkpoint(deadline, disconnected)
     with app.preparation(deadline):
 
@@ -658,7 +660,9 @@ def prepare_judgment(app, body, *, deadline, disconnected):
             "judgment",
         )
         checkpoint()
-        job = app.score_job(tokens, slots, deadline, priority, cache_salt)
+        job = app.score_job(
+            tokens, slots, deadline, priority, cache_salt, no_cache=no_cache
+        )
     return job, digest(prompt)
 
 
@@ -683,6 +687,10 @@ def prepare_systemone(app, body, *, deadline, disconnected):
         cache_salt = request_fields.cache_salt(body)
     except APIError as error:
         details.append(field_error(["cache_salt"], error.message))
+    try:
+        no_cache = request_fields.no_cache(body)
+    except APIError as error:
+        details.append(field_error(["no_cache"], error.message))
     if details:
         raise RequestValidationError(details)
     jobs = []
@@ -736,7 +744,14 @@ def prepare_systemone(app, body, *, deadline, disconnected):
                 (
                     qid,
                     spec,
-                    app.score_job(tokens, slot_ids, deadline, priority, cache_salt),
+                    app.score_job(
+                        tokens,
+                        slot_ids,
+                        deadline,
+                        priority,
+                        cache_salt,
+                        no_cache=no_cache,
+                    ),
                 )
             )
     return jobs

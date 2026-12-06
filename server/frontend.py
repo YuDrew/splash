@@ -181,6 +181,7 @@ class GenerationOptions:
     # The thinking tokens of a request that thinks, after which its thinking
     # closes; None for no cap.
     thinking_token_budget: int | None
+    no_cache: bool = False
 
 
 class Frontend:
@@ -362,7 +363,9 @@ class Frontend:
         status["latency"] = self.latencies.snapshot()
         return status
 
-    def _prepare_images(self, messages, deadline, *, check_context=True):
+    def _prepare_images(
+        self, messages, deadline, *, check_context=True, no_cache=False
+    ):
         """Prepared images in template render order: content parts in message
         order, images in document order."""
         parts = [
@@ -383,7 +386,9 @@ class Frontend:
             remaining_request_time(deadline)
             try:
                 payload = image_input.decode_data_url(part["image_url"]["url"])
-                image = self.images.prepare(payload, self.max_image_pixels)
+                image = self.images.prepare(
+                    payload, self.max_image_pixels, no_cache=no_cache
+                )
                 tokens += image.tokens
                 pixel_bytes += len(image.pixels)
                 self._check_image_request_size(
@@ -553,11 +558,16 @@ class Frontend:
     def count_tokens(self, body, *, deadline):
         with self.preparation(deadline) as without_slot:
             cache_salt = request_fields.cache_salt(body)
+            no_cache = request_fields.no_cache(body)
             prompt = self._prepare_prompt(
                 body, None, deadline=deadline, without_slot=without_slot
             )
             rendered = self._render_prompt(
-                prompt, deadline, cache_salt, check_context=False
+                prompt,
+                deadline,
+                cache_salt,
+                check_context=False,
+                no_cache=no_cache,
             )
             return self._image_token_count(rendered.tokens, rendered.images)
 
@@ -583,9 +593,12 @@ class Frontend:
             remaining_request_time(deadline)
             return tokens
 
-    def score_job(self, prompt_tokens, slot_ids, deadline, priority, cache_salt):
+    def score_job(
+        self, prompt_tokens, slot_ids, deadline, priority, cache_salt, *, no_cache=False
+    ):
         """A job that reads the logits of `slot_ids` where the prompt ends and
         generates nothing: what a scoring API submits."""
+        flags = wire.RequestFlag.NO_CACHE if no_cache else wire.RequestFlag(0)
         return Job(
             request_id=next(self.ids),
             prompt_tokens=prompt_tokens,
@@ -595,6 +608,7 @@ class Frontend:
             deadline=deadline,
             priority=priority,
             score_tokens=tuple(slot_ids),
+            flags=flags,
             public_id=secrets.token_hex(16),
             cache_salt=cache_salt,
         )
@@ -605,6 +619,7 @@ class Frontend:
             raise APIError(400, "add_generation_prompt must be a boolean")
         with self.preparation(deadline) as without_slot:
             cache_salt = request_fields.cache_salt(body)
+            no_cache = request_fields.no_cache(body)
             prompt = self._prepare_prompt(
                 body, None, deadline=deadline, without_slot=without_slot
             )
@@ -614,6 +629,7 @@ class Frontend:
                 cache_salt,
                 check_context=False,
                 add_generation_prompt=add_generation_prompt,
+                no_cache=no_cache,
             ).text
 
     @contextmanager
@@ -792,6 +808,7 @@ class Frontend:
         *,
         check_context=True,
         add_generation_prompt=True,
+        no_cache=False,
     ):
         chat_template = self.chat_templates.select(prompt.tools)
         messages, tools, source = prompt.messages, prompt.tools, chat_template.source
@@ -822,7 +839,7 @@ class Frontend:
         }
         with self.latencies.measure("images"):
             images = self._prepare_images(
-                messages, deadline, check_context=check_context
+                messages, deadline, check_context=check_context, no_cache=no_cache
             )
         remaining_request_time(deadline)
         try:
@@ -845,7 +862,9 @@ class Frontend:
                 del options["enable_thinking"]
                 rendered = self._apply_chat_template(messages, source, options)
             with self.latencies.measure("tokenization"):
-                tokens = self.prompt_tokenizer.encode(rendered, cache_salt)
+                tokens = self.prompt_tokenizer.encode(
+                    rendered, cache_salt, no_cache=no_cache
+                )
         except APIError:
             raise
         except Exception as error:
@@ -957,7 +976,9 @@ class Frontend:
                 "ignore_eos cannot be combined with constrained tool calls, "
                 "tool_choice none or structured output",
             )
-        rendered = self._render_prompt(prompt, deadline, options.cache_salt)
+        rendered = self._render_prompt(
+            prompt, deadline, options.cache_salt, no_cache=options.no_cache
+        )
         prompt_tokens, prepared_images = rendered.tokens, rendered.images
         image_positions, thinking = rendered.image_positions, rendered.thinking
         constraint = None
@@ -1127,6 +1148,7 @@ class Frontend:
             request_fields.priority(body),
             request_fields.cache_salt(body),
             budget,
+            request_fields.no_cache(body),
         )
 
     def _output_budget(self, requested, prompt_tokens, field):
@@ -1149,6 +1171,8 @@ class Frontend:
         generation options set."""
         if options.ignore_eos:
             flags |= wire.RequestFlag.IGNORE_END_OF_SEQUENCE
+        if options.no_cache:
+            flags |= wire.RequestFlag.NO_CACHE
         return Job(
             request_id=next(self.ids),
             prompt_tokens=prompt_tokens,

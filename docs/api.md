@@ -83,6 +83,12 @@ Completions, text completions, Responses and Messages share these fields:
   makes it compute its whole prompt itself, except its images' encoded rows,
   which it may take from one cache the runtime keeps for every request, keyed
   by the image and not the salt.
+- `no_cache`: a boolean (default `false`). When `true`, the request bypasses
+  every prompt, tokenizer, KV, recurrent-state, image, embedding, and response
+  cache: it reads nothing cached, publishes nothing to RAM or SSD caches, keeps
+  its KV resident in memory instead of spilling to SSD, and releases its pages
+  and image embeddings when it ends. On `/v1/responses`, `no_cache: true`
+  defaults `store` to `false` and rejects `store: true` with 400.
 
 Chat Completions also takes `messages`, whose system and developer messages may
 carry `tools` of their own, `tools`, `tool_choice` and `parallel_tool_calls`

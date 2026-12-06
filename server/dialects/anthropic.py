@@ -201,6 +201,8 @@ def to_chat_prompt(body, *, thinking_resolver):
     chat = _chat(body, thinking_resolver)[0]
     if "cache_salt" in body:
         chat["cache_salt"] = body["cache_salt"]
+    if "no_cache" in body:
+        chat["no_cache"] = body["no_cache"]
     return chat
 
 

@@ -29,6 +29,7 @@ CHAT_GENERATION_FIELDS = (
     "seed",
     "priority",
     "cache_salt",
+    "no_cache",
 )
 
 
@@ -106,6 +107,15 @@ def priority(body):
     if not isinstance(priority_name, str) or priority_name not in _PRIORITIES:
         raise APIError(400, "priority must be foreground, normal, or background")
     return _PRIORITIES[priority_name]
+
+
+def no_cache(body):
+    """Whether the request opts out of every prompt, KV, state, image, and
+    response cache."""
+    value = body.get("no_cache", False)
+    if not isinstance(value, bool):
+        raise APIError(400, "no_cache must be a boolean")
+    return value
 
 
 def cache_salt(body):

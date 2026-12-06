@@ -1063,11 +1063,14 @@ struct Runtime::Impl {
       blockCache->releaseLane(entry.stateLane);
   }
 
-  // A request lets go of its images; the encoded ones stay in the cache.
+  // A request lets go of its images; the encoded ones stay in the cache
+  // unless the request opted out with RequestNoCache.
   void releaseImages(Request &entry) {
-    for (const ImageState &image : entry.images) {
-      if (image.rows && image.rows->encoded)
-        retain(image.rows);
+    if (!(entry.flags & RequestNoCache)) {
+      for (const ImageState &image : entry.images) {
+        if (image.rows && image.rows->encoded)
+          retain(image.rows);
+      }
     }
     entry.images.clear();
   }
@@ -1170,6 +1173,8 @@ struct Runtime::Impl {
     staged.reserve(request.images.size());
     std::vector<std::shared_ptr<ImageRows>> shared;
     uint64_t bytes = 0;
+    const bool noCache = (request.flags & RequestNoCache) != 0;
+    std::unordered_map<ImageKey, std::shared_ptr<ImageRows>, ImageKeyHash> privateRows;
     // The patches of the largest staged image that still needs its encode.
     uint32_t encodePatches = 0;
     for (const ImageSpan &span : request.images) {
@@ -1179,15 +1184,31 @@ struct Runtime::Impl {
       }
       // New rows enter the registry now, so a repeated placement shares
       // them; they have no buffers until the admission allocates them.
-      std::shared_ptr<ImageRows> rows = findRows(span);
-      if (!rows) {
-        rows = std::make_shared<ImageRows>();
-        rows->key = imageKey(span);
-        imageRows.insert_or_assign(rows->key, rows);
-        // As Metal allocates them, whole pages, as the image cache counts them.
-        bytes += alignUp(pixelBytes(span)) + alignUp(embeddingBytes(span));
-      } else if (rows->embeddings && std::ranges::find(shared, rows) == shared.end()) {
-        shared.push_back(rows);
+      // A no-cache request deduplicates only within itself and never touches
+      // the shared imageRows registry or embeddingCache.
+      std::shared_ptr<ImageRows> rows;
+      if (noCache) {
+        const ImageKey key = imageKey(span);
+        const auto found = privateRows.find(key);
+        if (found != privateRows.end()) {
+          rows = found->second;
+        } else {
+          rows = std::make_shared<ImageRows>();
+          rows->key = key;
+          privateRows.emplace(key, rows);
+          bytes += alignUp(pixelBytes(span)) + alignUp(embeddingBytes(span));
+        }
+      } else {
+        rows = findRows(span);
+        if (!rows) {
+          rows = std::make_shared<ImageRows>();
+          rows->key = imageKey(span);
+          imageRows.insert_or_assign(rows->key, rows);
+          // As Metal allocates them, whole pages, as the image cache counts them.
+          bytes += alignUp(pixelBytes(span)) + alignUp(embeddingBytes(span));
+        } else if (rows->embeddings && std::ranges::find(shared, rows) == shared.end()) {
+          shared.push_back(rows);
+        }
       }
       if (!rows->encoded)
         encodePatches = std::max(encodePatches, span.gridHeight * span.gridWidth);
@@ -4091,9 +4112,11 @@ Runtime::prefillAsync(const BatchPlan &plan,
           rows.pixels = MetalBuffer{};
         }
         // Its last row is injected: the cache owns the rows from now on, so
-        // reclaim can free them while the request decodes.
+        // reclaim can free them while the request decodes, unless RequestNoCache
+        // asked for zero retention.
         if (image.span.end() <= chunkEnd) {
-          impl->retain(image.rows);
+          if (!(entries[lane]->flags & RequestNoCache))
+            impl->retain(image.rows);
           image.rows.reset();
         }
       }

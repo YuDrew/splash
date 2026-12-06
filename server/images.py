@@ -438,7 +438,11 @@ class ImageCache:
     def request_batch(self):
         return PreparedImages(self)
 
-    def prepare(self, payload: bytes, max_pixels: int) -> PreparedImage:
+    def prepare(
+        self, payload: bytes, max_pixels: int, *, no_cache: bool = False
+    ) -> PreparedImage:
+        if no_cache:
+            return self._prepare(payload, max_pixels)
         key = hashlib.sha256(struct.pack("<I", max_pixels) + payload).digest()
         with self._lock:
             cached = self._entries.get(key)
